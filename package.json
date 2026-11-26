@@ -140,6 +140,8 @@
     "@bitcoinerlab/configs": "^2.0.0",
     "@bitcoinerlab/miniscript-policies": "^1.1.1",
     "@bitcoinerlab/secp256k1": "^2.0.0",
+    "@ledgerhq/device-management-kit": "^1.13.0",
+    "@ledgerhq/device-transport-kit-node-hid": "^1.0.1",
     "@ledgerhq/hw-transport-node-hid": "^6.33.5",
     "@ledgerhq/hw-transport-webhid": "^6.36.0",
     "@ledgerhq/hw-transport-webusb": "^6.35.0",

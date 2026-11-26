@@ -80,6 +80,7 @@ const SOFT_MNEMONIC =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 
 import * as ecc from '@bitcoinerlab/secp256k1';
+import { loadDmk, loadNodeHidDmk } from '../helpers/dmk';
 import { keyExpressionBIP32, DescriptorsFactory } from '../../dist/';
 import { signBIP32 } from '../../dist/signers';
 import * as ledger from '../../dist/ledger/index';
@@ -103,6 +104,104 @@ const finalizers = [];
 let closeSession = async () => {};
 (async () => {
   await ready;
+
+  // Scenario 1: Standard single-policy wpkh spend with silent change via Ledger DMK
+  const { DeviceManagementKitBuilder } = loadDmk();
+  const { nodeHidTransportFactory } = loadNodeHidDmk();
+  const dmk = new DeviceManagementKitBuilder()
+    .addTransport(nodeHidTransportFactory)
+    .build();
+  const dmkSession = await ledger.connect({
+    driver: {
+      dmk,
+      bitcoinApi: import('@ledgerhq/ledger-bitcoin'),
+      listenTimeout: 10_000,
+      app: { name: 'Bitcoin Test', minVersion: '2.1.0' }
+    },
+    network: NETWORK,
+    store: {}
+  });
+  closeSession = async () => {
+    await dmkSession.close();
+    dmk.close();
+  };
+
+  try {
+    const wpkhDescriptor = await ledger.scriptExpressions.wpkh({
+      session: dmkSession,
+      account: 0,
+      change: 0,
+      index: 0
+    });
+    const wpkhChangeDescriptor = await ledger.scriptExpressions.wpkh({
+      session: dmkSession,
+      account: 0,
+      change: 1,
+      index: 0
+    });
+    const wpkhOutput = new Output({
+      network: NETWORK,
+      descriptor: wpkhDescriptor
+    });
+    const wpkhChangeOutput = new Output({
+      network: NETWORK,
+      descriptor: wpkhChangeDescriptor
+    });
+    const wpkhFunding = await regtestUtils.faucet(
+      wpkhOutput.getAddress(),
+      UTXO_VALUE
+    );
+    const wpkhFundingTxHex = (await regtestUtils.fetch(wpkhFunding.txId)).txHex;
+    const wpkhPsbt = createPsbt(isScure, NETWORK);
+    const finalizeWpkh = wpkhOutput.updatePsbtAsInput({
+      psbt: wpkhPsbt,
+      txHex: wpkhFundingTxHex,
+      vout: wpkhFunding.vout
+    });
+    psbtAddOutput(
+      wpkhPsbt,
+      {
+        address: FINAL_ADDRESS,
+        value: BigInt(UTXO_VALUE - CHANGE_VALUE - FEE)
+      },
+      NETWORK
+    );
+    wpkhChangeOutput.updatePsbtAsOutput({
+      psbt: wpkhPsbt,
+      value: BigInt(CHANGE_VALUE),
+      includeMetadata: true
+    });
+    console.log(
+      `Sign and broadcast standard wpkh spend via DMK (Ledger should hide the ${CHANGE_VALUE} sat change output)`
+    );
+    await ledger.signers.sign({ psbt: wpkhPsbt, session: dmkSession });
+    finalizeWpkh({ psbt: wpkhPsbt });
+    const wpkhResultSpend = await regtestUtils.broadcast(psbtToHex(wpkhPsbt));
+    await regtestUtils.mine(1);
+    await regtestUtils.verify({
+      txId: psbtToTxId(wpkhPsbt),
+      address: FINAL_ADDRESS,
+      vout: 0,
+      value: UTXO_VALUE - CHANGE_VALUE - FEE
+    });
+    await regtestUtils.verify({
+      txId: psbtToTxId(wpkhPsbt),
+      vout: 1,
+      value: CHANGE_VALUE
+    });
+    console.log({
+      wpkhDmkResult: wpkhResultSpend === null ? 'success' : wpkhResultSpend,
+      wpkhDmkTx: psbtToHex(wpkhPsbt)
+    });
+  } finally {
+    await closeSession();
+    closeSession = async () => {};
+  }
+
+  // Give the OS HID handle a moment to release before opening classic node-hid.
+  await new Promise(resolve => setTimeout(resolve, 300));
+
+  // Scenario 2: Multi-policy pkh + wsh Miniscript spend via classic node-hid transport
   const ledgerSession = await ledger.connect({
     driver: {
       transport: import('@ledgerhq/hw-transport-node-hid'),
@@ -113,74 +212,6 @@ let closeSession = async () => {};
     store: {}
   });
   closeSession = ledgerSession.close;
-
-  // Scenario 1: Standard single-policy wpkh spend with silent change
-  const wpkhDescriptor = await ledger.scriptExpressions.wpkh({
-    session: ledgerSession,
-    account: 0,
-    change: 0,
-    index: 0
-  });
-  const wpkhChangeDescriptor = await ledger.scriptExpressions.wpkh({
-    session: ledgerSession,
-    account: 0,
-    change: 1,
-    index: 0
-  });
-  const wpkhOutput = new Output({
-    network: NETWORK,
-    descriptor: wpkhDescriptor
-  });
-  const wpkhChangeOutput = new Output({
-    network: NETWORK,
-    descriptor: wpkhChangeDescriptor
-  });
-  const wpkhFunding = await regtestUtils.faucet(
-    wpkhOutput.getAddress(),
-    UTXO_VALUE
-  );
-  const wpkhFundingTxHex = (await regtestUtils.fetch(wpkhFunding.txId)).txHex;
-  const wpkhPsbt = createPsbt(isScure, NETWORK);
-  const finalizeWpkh = wpkhOutput.updatePsbtAsInput({
-    psbt: wpkhPsbt,
-    txHex: wpkhFundingTxHex,
-    vout: wpkhFunding.vout
-  });
-  psbtAddOutput(
-    wpkhPsbt,
-    {
-      address: FINAL_ADDRESS,
-      value: BigInt(UTXO_VALUE - CHANGE_VALUE - FEE)
-    },
-    NETWORK
-  );
-  wpkhChangeOutput.updatePsbtAsOutput({
-    psbt: wpkhPsbt,
-    value: BigInt(CHANGE_VALUE),
-    includeMetadata: true
-  });
-  console.log(
-    `Sign and broadcast standard wpkh spend (Ledger should hide the ${CHANGE_VALUE} sat change output)`
-  );
-  await ledger.signers.sign({ psbt: wpkhPsbt, session: ledgerSession });
-  finalizeWpkh({ psbt: wpkhPsbt });
-  const wpkhResultSpend = await regtestUtils.broadcast(psbtToHex(wpkhPsbt));
-  await regtestUtils.mine(1);
-  await regtestUtils.verify({
-    txId: psbtToTxId(wpkhPsbt),
-    address: FINAL_ADDRESS,
-    vout: 0,
-    value: UTXO_VALUE - CHANGE_VALUE - FEE
-  });
-  await regtestUtils.verify({
-    txId: psbtToTxId(wpkhPsbt),
-    vout: 1,
-    value: CHANGE_VALUE
-  });
-  console.log({
-    wpkhResult: wpkhResultSpend === null ? 'success' : wpkhResultSpend,
-    wpkhTx: psbtToHex(wpkhPsbt)
-  });
 
   //Build the miniscript-based descriptor.
   //POLICY will be: 'and(and(and(pk(@ledger),pk(@soft)),older(5)),sha256(6c60f404f8167a38fc70eaf8aa17ac351023bef86bcb9d1086a19afe95bd5333))'
@@ -350,4 +381,22 @@ let closeSession = async () => {};
     psbt: psbtToBase64(psbt),
     tx: psbtToHex(psbt)
   });
-})().finally(() => closeSession());
+})()
+  .then(async () => {
+    try {
+      await closeSession();
+    } finally {
+      // @ledgerhq/device-transport-kit-node-hid keeps libusb hotplug listeners
+      // ref'd on the event loop; exit explicitly once cleanup finishes.
+      process.exit(0);
+    }
+  })
+  .catch(async err => {
+    console.error(err);
+    try {
+      await closeSession();
+    } catch {
+      // Preserve the original failure.
+    }
+    process.exit(1);
+  });

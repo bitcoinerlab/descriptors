@@ -2,6 +2,12 @@
 // Distributed under the MIT software license
 
 import * as ledgerBitcoinApi from '@ledgerhq/ledger-bitcoin';
+import {
+  loadDmk,
+  loadNodeHidDmk,
+  type DeviceManagementKit,
+  type DiscoveredDevice
+} from './helpers/dmk';
 import { toHex } from 'uint8array-tools';
 import { networks } from '../dist';
 import {
@@ -505,7 +511,117 @@ describe('Ledger DMK connector', () => {
     ).rejects.toThrow('cannot specify both sessionId and device');
   });
 
-  test('classic node-hid and DMK drivers type-check without casts', () => {
+  test('runs end-to-end against real @ledgerhq/device-management-kit and type-checks without casts', async () => {
+    const {
+      ApduResponse,
+      DeviceManagementKitBuilder,
+      DeviceModelId,
+      TransportConnectedDevice
+    } = loadDmk();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { firstValueFrom, of } = require('rxjs') as typeof import('rxjs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { Right } = require('purify-ts') as {
+      Right: <T>(value: T) => unknown;
+    };
+
+    const mockApdu = createMockApduHandler();
+    const disconnectedIds: string[] = [];
+    const transportId = 'IN_MEMORY_TEST';
+
+    const dmk: DeviceManagementKit = new DeviceManagementKitBuilder()
+      .addTransport(({ deviceModelDataSource }) => {
+        const deviceModel =
+          deviceModelDataSource
+            .getAllDeviceModels()
+            .find(model => model.id === DeviceModelId.NANO_X) ??
+          deviceModelDataSource.getAllDeviceModels()[0]!;
+        const discovered = {
+          id: 'in-memory-nano-x',
+          deviceModel,
+          transport: transportId,
+          name: 'Nano X Test'
+        };
+        return {
+          getIdentifier: () => transportId,
+          isSupported: () => true,
+          startDiscovering: () => of(discovered),
+          stopDiscovering: () => undefined,
+          listenToAvailableDevices: () => of([discovered]),
+          connect: async ({ deviceId }) =>
+            Right(
+              new TransportConnectedDevice({
+                id: deviceId,
+                deviceModel,
+                type: 'USB',
+                transport: transportId,
+                sendApdu: async (apdu: Uint8Array) => {
+                  const res = await mockApdu({ sessionId: deviceId, apdu });
+                  return Right(
+                    new ApduResponse({
+                      data: res.data,
+                      statusCode: res.statusCode
+                    })
+                  ) as never;
+                }
+              })
+            ) as never,
+          disconnect: async ({ connectedDevice }) => {
+            disconnectedIds.push(connectedDevice.id);
+            return Right(undefined) as never;
+          }
+        };
+      })
+      .build();
+
+    // 1) Real DMK managed flow: auto-discover -> connect(isRefresherDisabled) -> AppClient -> disconnect
+    const managedStore: Store = {};
+    const managedSession = await connect({
+      driver: {
+        dmk,
+        bitcoinApi: ledgerBitcoinApi,
+        listenTimeout: 2000,
+        app: { name: 'Bitcoin Test', minVersion: '2.1.0' }
+      },
+      network: NETWORK,
+      store: managedStore
+    });
+    expect(managedStore.masterFingerprint).toBe(MASTER_FINGERPRINT_HEX);
+    await expect(getVersion({ session: managedSession })).resolves.toBe(
+      '2.6.0'
+    );
+    await expect(
+      getXpub({ originPath: "/84'/1'/0'", session: managedSession })
+    ).resolves.toBe(SAMPLE_XPUB);
+    await managedSession.close();
+    expect(disconnectedIds).toEqual(['in-memory-nano-x']);
+
+    // 2) Real DMK pre-opened sessionId flow: pauses real DMK refresher and keeps session open on close
+    const [realDevice] = await firstValueFrom(dmk.listenToAvailableDevices({}));
+    const rawSessionId = await dmk.connect({
+      device: realDevice!,
+      sessionRefresherOptions: { isRefresherDisabled: false }
+    });
+    const attachedSession = await connect({
+      driver: {
+        dmk,
+        sessionId: rawSessionId,
+        bitcoinApi: ledgerBitcoinApi,
+        app: { name: 'Bitcoin Test', minVersion: '2.1.0' }
+      },
+      network: NETWORK,
+      store: {}
+    });
+    expect(attachedSession.store.masterFingerprint).toBe(
+      MASTER_FINGERPRINT_HEX
+    );
+    await attachedSession.close();
+    // Pre-opened session stays connected until the caller disconnects it
+    expect(disconnectedIds).toEqual(['in-memory-nano-x']);
+    await dmk.disconnect({ sessionId: rawSessionId });
+    expect(disconnectedIds).toEqual(['in-memory-nano-x', 'in-memory-nano-x']);
+    dmk.close();
+
     // Compile-time verification only: never executes a physical connection.
     const classicTypeCheck = () =>
       connect({
@@ -517,32 +633,39 @@ describe('Ledger DMK connector', () => {
         network: NETWORK,
         store: {}
       });
-    const dmkTypeCheck = (dmk: LedgerDeviceManagementKit<{ id: string }>) =>
-      connect({
+    const realDmkNodeHidTypeCheck = () => {
+      const { nodeHidTransportFactory } = loadNodeHidDmk();
+      const nodeDmk: DeviceManagementKit = new DeviceManagementKitBuilder()
+        .addTransport(nodeHidTransportFactory)
+        .build();
+      return connect({
         driver: {
-          dmk,
-          device: { id: 'dev-1' },
+          dmk: nodeDmk,
+          listenTimeout: 5000,
           bitcoinApi: import('@ledgerhq/ledger-bitcoin'),
           app: { name: 'Bitcoin', minVersion: '2.1.0' }
         },
         network: NETWORK,
         store: {}
       });
-    const dmkSessionTypeCheck = (
-      dmk: Pick<LedgerDeviceManagementKit, 'sendApdu'>
+    };
+    const realDmkDeviceTypeCheck = (
+      dmkInstance: DeviceManagementKit,
+      device: DiscoveredDevice
     ) =>
       connect({
         driver: {
-          dmk,
-          sessionId: 'sess-1',
-          bitcoinApi: import('@ledgerhq/ledger-bitcoin')
+          dmk: dmkInstance,
+          device,
+          bitcoinApi: import('@ledgerhq/ledger-bitcoin'),
+          app: { name: 'Bitcoin', minVersion: '2.1.0' }
         },
         network: NETWORK,
         store: {}
       });
 
     expect(typeof classicTypeCheck).toBe('function');
-    expect(typeof dmkTypeCheck).toBe('function');
-    expect(typeof dmkSessionTypeCheck).toBe('function');
+    expect(typeof realDmkNodeHidTypeCheck).toBe('function');
+    expect(typeof realDmkDeviceTypeCheck).toBe('function');
   });
 });
