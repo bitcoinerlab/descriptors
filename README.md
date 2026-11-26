@@ -304,6 +304,18 @@ const recipientOutput = new Output({
 recipientOutput.updatePsbtAsOutput({ psbt, value: 10000n });
 ```
 
+By default, `updatePsbtAsOutput` adds only the output `script` and `value`. For change outputs (or other outputs belonging to the active signing policy), pass `includeMetadata: true` to also attach BIP 174 / BIP 371 output metadata (`bip32Derivation`, `redeemScript`, `witnessScript`, and for Taproot outputs `tapInternalKey`, `tapTree`, and `tapBip32Derivation`) so signers and hardware wallets can verify ownership:
+
+```javascript
+changeOutput.updatePsbtAsOutput({
+  psbt,
+  value: changeValue,
+  includeMetadata: true
+});
+```
+
+Only enable `includeMetadata: true` for outputs under the same account/policy being signed; leave it `false` (the default) for external recipients or transfers to a different account/policy on the same hardware wallet.
+
 For further information on using the `Output` class, refer to the [comprehensive guides](https://bitcoinerlab.com/guides) that offer explanations and playgrounds to help learn the module. For specific details on the methods, refer directly to [the API](https://bitcoinerlab.com/modules/descriptors/api/classes/Output.html).
 
 #### Parsing Descriptors with `expand()`

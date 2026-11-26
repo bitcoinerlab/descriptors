@@ -70,6 +70,33 @@ export interface TapBip32Derivation extends Bip32Derivation {
 }
 
 /** @internal */
+export interface TapLeaf {
+  depth: number;
+  leafVersion: number;
+  script: Uint8Array;
+}
+
+/** @internal */
+export interface TapTree {
+  leaves: TapLeaf[];
+}
+
+/** @internal */
+export interface PsbtOutputUpdate {
+  redeemScript?: RedeemScript;
+  witnessScript?: WitnessScript;
+  bip32Derivation?: Bip32Derivation[];
+  tapBip32Derivation?: TapBip32Derivation[];
+  tapTree?: TapTree;
+  tapInternalKey?: TapInternalKey;
+}
+
+/** @internal */
+export interface PsbtOutput extends PsbtOutputUpdate {
+  unknownKeyVals?: KeyValue[];
+}
+
+/** @internal */
 export interface PsbtInputUpdate {
   partialSig?: PartialSig[];
   nonWitnessUtxo?: NonWitnessUtxo;

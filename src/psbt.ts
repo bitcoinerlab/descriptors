@@ -5,7 +5,8 @@ import type {
   PsbtInput,
   Bip32Derivation,
   TapBip32Derivation,
-  TapLeafScript
+  TapLeafScript,
+  TapTree
 } from './bip174';
 import type { KeyInfo } from './types';
 import type {
@@ -13,6 +14,7 @@ import type {
   BitcoinLib,
   PsbtTxInput,
   PsbtLike,
+  PsbtLikeOutput,
   ScureTransactionLike
 } from './bitcoinLib';
 import { getBitcoinLibOrThrow, isScureTransaction } from './bitcoinLib';
@@ -21,6 +23,45 @@ import { compare, fromHex } from 'uint8array-tools';
 import { witnessStackToScriptWitness } from './bitcoinjs-lib-internals';
 
 interface PsbtInputExtended extends PsbtInput, PsbtTxInput {}
+
+function buildBip32Derivations(keysInfo: KeyInfo[]): Bip32Derivation[] {
+  return keysInfo
+    .filter(
+      (keyInfo: KeyInfo) =>
+        keyInfo.pubkey && keyInfo.masterFingerprint && keyInfo.path
+    )
+    .map((keyInfo: KeyInfo): Bip32Derivation => {
+      const pubkey = keyInfo.pubkey;
+      if (!pubkey)
+        throw new Error(`key ${keyInfo.keyExpression} missing pubkey`);
+      return {
+        masterFingerprint: keyInfo.masterFingerprint!,
+        pubkey,
+        path: keyInfo.path!
+      };
+    });
+}
+
+function buildFallbackTapBip32Derivations(
+  keysInfo: KeyInfo[]
+): TapBip32Derivation[] {
+  return keysInfo
+    .filter(
+      (keyInfo: KeyInfo) =>
+        keyInfo.pubkey && keyInfo.masterFingerprint && keyInfo.path
+    )
+    .map((keyInfo: KeyInfo): TapBip32Derivation => {
+      const pubkey = keyInfo.pubkey;
+      if (!pubkey)
+        throw new Error(`key ${keyInfo.keyExpression} missing pubkey`);
+      return {
+        masterFingerprint: keyInfo.masterFingerprint!,
+        pubkey,
+        path: keyInfo.path!,
+        leafHashes: []
+      };
+    });
+}
 
 function reverseBytes(buffer: Uint8Array): Uint8Array {
   if (buffer.length < 1) return buffer;
@@ -226,25 +267,8 @@ export function addPsbtInput({
 
   if (tapInternalKey) {
     //Taproot
-    const fallbackTapBip32Derivation = keysInfo
-      .filter(
-        (keyInfo: KeyInfo) =>
-          keyInfo.pubkey && keyInfo.masterFingerprint && keyInfo.path
-      )
-      .map((keyInfo: KeyInfo): TapBip32Derivation => {
-        const pubkey = keyInfo.pubkey;
-        if (!pubkey)
-          throw new Error(`key ${keyInfo.keyExpression} missing pubkey`);
-        return {
-          masterFingerprint: keyInfo.masterFingerprint!,
-          pubkey,
-          path: keyInfo.path!,
-          leafHashes: []
-        };
-      });
-
     const resolvedTapBip32Derivation =
-      tapBip32Derivation || fallbackTapBip32Derivation;
+      tapBip32Derivation || buildFallbackTapBip32Derivations(keysInfo);
 
     if (resolvedTapBip32Derivation.length)
       input.tapBip32Derivation = resolvedTapBip32Derivation;
@@ -252,21 +276,7 @@ export function addPsbtInput({
     if (tapLeafScript && tapLeafScript.length > 0)
       input.tapLeafScript = tapLeafScript;
   } else {
-    const bip32Derivation = keysInfo
-      .filter(
-        (keyInfo: KeyInfo) =>
-          keyInfo.pubkey && keyInfo.masterFingerprint && keyInfo.path
-      )
-      .map((keyInfo: KeyInfo): Bip32Derivation => {
-        const pubkey = keyInfo.pubkey;
-        if (!pubkey)
-          throw new Error(`key ${keyInfo.keyExpression} missing pubkey`);
-        return {
-          masterFingerprint: keyInfo.masterFingerprint!,
-          pubkey,
-          path: keyInfo.path!
-        };
-      });
+    const bip32Derivation = buildBip32Derivations(keysInfo);
     if (bip32Derivation.length) input.bip32Derivation = bip32Derivation;
   }
   // Ledger requires witnessUtxo, while BitBox may require the full previous
@@ -281,6 +291,54 @@ export function addPsbtInput({
 
   psbt.addInput(input);
   return psbt.data.inputs.length - 1;
+}
+
+export function addPsbtOutput({
+  psbt,
+  value,
+  scriptPubKey,
+  keysInfo,
+  tapInternalKey,
+  tapTree,
+  tapBip32Derivation,
+  witnessScript,
+  redeemScript
+}: {
+  psbt: PsbtLike;
+  value: bigint;
+  scriptPubKey: Uint8Array;
+  keysInfo: KeyInfo[];
+  /** for taproot **/
+  tapInternalKey?: Uint8Array;
+  /** for taproot script-tree outputs **/
+  tapTree?: TapTree;
+  /** for taproot **/
+  tapBip32Derivation?: TapBip32Derivation[];
+  witnessScript: Uint8Array | undefined;
+  redeemScript: Uint8Array | undefined;
+}): void {
+  const output: PsbtLikeOutput = {
+    script: scriptPubKey,
+    value
+  };
+
+  if (tapInternalKey) {
+    const resolvedTapBip32Derivation =
+      tapBip32Derivation || buildFallbackTapBip32Derivations(keysInfo);
+
+    if (resolvedTapBip32Derivation.length)
+      output.tapBip32Derivation = resolvedTapBip32Derivation;
+    output.tapInternalKey = tapInternalKey;
+    if (tapTree && tapTree.leaves.length > 0) output.tapTree = tapTree;
+  } else {
+    const bip32Derivation = buildBip32Derivations(keysInfo);
+    if (bip32Derivation.length) output.bip32Derivation = bip32Derivation;
+  }
+
+  if (witnessScript) output.witnessScript = witnessScript;
+  if (redeemScript) output.redeemScript = redeemScript;
+
+  psbt.addOutput(output);
 }
 
 export function toPsbt(psbt: PsbtLike | ScureTransactionLike): PsbtLike {

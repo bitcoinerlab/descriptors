@@ -11,7 +11,7 @@
  */
 
 import type { Network } from './networks';
-import type { PsbtInput } from './bip174';
+import type { PsbtInput, PsbtOutput } from './bip174';
 
 /**
  * Structural signer interface accepted by this library for single-key signing.
@@ -238,6 +238,15 @@ export interface PsbtTxInput {
 }
 
 /** @internal */
+export interface PsbtTxOutput {
+  script: Uint8Array;
+  value: bigint;
+}
+
+/** @internal */
+export type PsbtLikeOutput = PsbtOutput & PsbtTxOutput;
+
+/** @internal */
 export type PsbtLikeInputUpdate = Partial<PsbtInput>;
 
 /**
@@ -259,7 +268,7 @@ export type PsbtLikeInputUpdate = Partial<PsbtInput>;
  */
 export interface PsbtLike {
   addInput(input: PsbtInput): void;
-  addOutput(output: { script: Uint8Array; value: bigint }): void;
+  addOutput(output: PsbtLikeOutput): void;
   readonly inputCount: number;
   readonly data: { inputs: PsbtInput[] };
   readonly txInputs: PsbtTxInput[];

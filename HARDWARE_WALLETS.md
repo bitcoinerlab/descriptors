@@ -599,6 +599,27 @@ Hardware-wallet signing uses the same PSBT that normal descriptor spending uses.
 Prepare inputs with `Output.updatePsbtAsInput(...)`, add outputs, ask the device
 to sign, then finalize with the function returned by `updatePsbtAsInput(...)`.
 
+For change outputs that belong to the same account or wallet policy being
+signed, pass `includeMetadata: true` to `updatePsbtAsOutput(...)`:
+
+```ts
+changeOutput.updatePsbtAsOutput({
+  psbt,
+  value: changeValue,
+  includeMetadata: true
+});
+```
+
+This attaches BIP 174 / BIP 371 output metadata (`bip32Derivation`,
+`redeemScript`, `witnessScript`, and for Taproot outputs `tapInternalKey`,
+`tapTree`, and `tapBip32Derivation`) so hardware wallets can verify the change
+output under the active wallet policy and skip redundant on-device output
+confirmation prompts. Keep `includeMetadata` omitted (`false`) for external
+recipients and for outputs sent to a different account or policy on the same
+hardware wallet, because devices validate outputs carrying their master
+fingerprint against the active signing policy and may reject mismatched
+derivations.
+
 Ledger can skip unrelated inputs and sign only the inputs it owns. The current
 BitBox API requires every PSBT input to include a key owned by that BitBox. A
 BitBox can sign multisig inputs, but it cannot sign a PSBT that also contains an
