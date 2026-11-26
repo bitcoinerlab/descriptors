@@ -114,6 +114,7 @@ console.log(
 
 const NETWORK = networks.regtest;
 const UTXO_VALUE = 2e4;
+const CHANGE_VALUE = 5_000;
 const FEE = 1000;
 const BLOCKS = 5;
 const OLDER = olderEncode({ blocks: BLOCKS });
@@ -172,16 +173,33 @@ let closeSession = async () => {};
     txHex,
     vout
   });
+  const standardChangeDescriptor = await scriptExpressions.wpkh({
+    session,
+    account: 0,
+    change: 1,
+    index: 0
+  });
+  const standardChangeOutput = new Output({
+    descriptor: standardChangeDescriptor,
+    network: NETWORK
+  });
   psbtAddOutput(
     standardPsbt,
     {
       address: standardFinalAddress,
-      value: BigInt(UTXO_VALUE - FEE)
+      value: BigInt(UTXO_VALUE - CHANGE_VALUE - FEE)
     },
     NETWORK
   );
+  standardChangeOutput.updatePsbtAsOutput({
+    psbt: standardPsbt,
+    value: BigInt(CHANGE_VALUE),
+    includeMetadata: true
+  });
 
-  console.log('Sign and broadcast standard wpkh spend');
+  console.log(
+    `Sign and broadcast standard wpkh spend (BitBox should hide the ${CHANGE_VALUE} sat change output)`
+  );
   await signers.sign({ psbt: standardPsbt, session });
   finalizeStandard({ psbt: standardPsbt });
   const standardResultSpend = await regtestUtils.broadcast(
@@ -191,7 +209,12 @@ let closeSession = async () => {};
     txId: psbtToTxId(standardPsbt),
     address: standardFinalAddress,
     vout: 0,
-    value: UTXO_VALUE - FEE
+    value: UTXO_VALUE - CHANGE_VALUE - FEE
+  });
+  await regtestUtils.verify({
+    txId: psbtToTxId(standardPsbt),
+    vout: 1,
+    value: CHANGE_VALUE
   });
   console.log({
     result: standardResultSpend === null ? 'success' : standardResultSpend,
@@ -224,16 +247,33 @@ let closeSession = async () => {};
     vout: taprootVout
   });
 
+  const taprootChangeDescriptor = await scriptExpressions.tr({
+    session,
+    account: 0,
+    change: 1,
+    index: 0
+  });
+  const taprootChangeOutput = new Output({
+    descriptor: taprootChangeDescriptor,
+    network: NETWORK
+  });
   psbtAddOutput(
     taprootPsbt,
     {
       address: taprootFinalAddress,
-      value: BigInt(UTXO_VALUE - FEE)
+      value: BigInt(UTXO_VALUE - CHANGE_VALUE - FEE)
     },
     NETWORK
   );
+  taprootChangeOutput.updatePsbtAsOutput({
+    psbt: taprootPsbt,
+    value: BigInt(CHANGE_VALUE),
+    includeMetadata: true
+  });
 
-  console.log('Sign and broadcast standard Taproot key-path spend');
+  console.log(
+    `Sign and broadcast standard Taproot key-path spend (BitBox should hide the ${CHANGE_VALUE} sat change output)`
+  );
   await signers.sign({ psbt: taprootPsbt, session });
   finalizeTaproot({ psbt: taprootPsbt });
   const taprootResultSpend = await regtestUtils.broadcast(
@@ -243,7 +283,12 @@ let closeSession = async () => {};
     txId: psbtToTxId(taprootPsbt),
     address: taprootFinalAddress,
     vout: 0,
-    value: UTXO_VALUE - FEE
+    value: UTXO_VALUE - CHANGE_VALUE - FEE
+  });
+  await regtestUtils.verify({
+    txId: psbtToTxId(taprootPsbt),
+    vout: 1,
+    value: CHANGE_VALUE
   });
   console.log({
     result: taprootResultSpend === null ? 'success' : taprootResultSpend,

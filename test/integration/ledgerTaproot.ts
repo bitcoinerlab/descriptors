@@ -23,6 +23,7 @@ const isScure = process.env['BITCOIN_LIB'] === 'scure';
 
 const NETWORK = networks.regtest;
 const UTXO_VALUE = 20_000;
+const CHANGE_VALUE = 5_000;
 const FEE = 1_000;
 const SOFT_MNEMONIC =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -38,11 +39,13 @@ function assert(condition: boolean, message: string): void {
 async function runSpendScenario({
   name,
   output,
+  changeOutput,
   ledgerSession,
   expectScriptPath
 }: {
   name: string;
   output: InstanceType<typeof Output>;
+  changeOutput?: InstanceType<typeof Output>;
   ledgerSession: ledger.Session;
   expectScriptPath: boolean;
 }) {
@@ -72,14 +75,26 @@ async function runSpendScenario({
     );
   }
 
+  const changeValue = changeOutput ? CHANGE_VALUE : 0;
+  const destinationValue = UTXO_VALUE - changeValue - FEE;
   psbtAddOutput(
     psbt,
     {
       address: destinationAddress,
-      value: BigInt(UTXO_VALUE - FEE)
+      value: BigInt(destinationValue)
     },
     NETWORK
   );
+  if (changeOutput) {
+    changeOutput.updatePsbtAsOutput({
+      psbt,
+      value: BigInt(changeValue),
+      includeMetadata: true
+    });
+    console.log(
+      `${name}: Ledger should hide the ${changeValue} sat Taproot change output`
+    );
+  }
 
   await ledger.signers.sign({ psbt, session: ledgerSession });
 
@@ -113,8 +128,15 @@ async function runSpendScenario({
     txId: psbtToTxId(psbt),
     address: destinationAddress,
     vout: 0,
-    value: UTXO_VALUE - FEE
+    value: destinationValue
   });
+  if (changeOutput) {
+    await regtestUtils.verify({
+      txId: psbtToTxId(psbt),
+      vout: 1,
+      value: changeValue
+    });
+  }
 
   console.log(`${name}: OK`);
 }
@@ -132,17 +154,27 @@ let closeSession = async () => {};
   });
   closeSession = ledgerSession.close;
 
-  // Scenario 1: Taproot key-path using standard Ledger BIP86 descriptor
+  // Scenario 1: Taproot key-path using standard Ledger BIP86 descriptor + silent change
   const trKeyPathDescriptor = await ledger.scriptExpressions.tr({
     session: ledgerSession,
     account: 0,
     change: 0,
     index: 0
   });
+  const trChangeDescriptor = await ledger.scriptExpressions.tr({
+    session: ledgerSession,
+    account: 0,
+    change: 1,
+    index: 0
+  });
 
   await runSpendScenario({
     name: 'ledger taproot key-path spend',
     output: new Output({ descriptor: trKeyPathDescriptor, network: NETWORK }),
+    changeOutput: new Output({
+      descriptor: trChangeDescriptor,
+      network: NETWORK
+    }),
     ledgerSession,
     expectScriptPath: false
   });

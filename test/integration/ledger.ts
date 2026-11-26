@@ -61,6 +61,7 @@ const NETWORK = networks.regtest;
 const isScure = process.env['BITCOIN_LIB'] === 'scure';
 
 const UTXO_VALUE = 2e4;
+const CHANGE_VALUE = 5_000;
 const FINAL_ADDRESS = regtestUtils.RANDOM_ADDRESS;
 const FEE = 1000;
 const BLOCKS = 5;
@@ -112,6 +113,74 @@ let closeSession = async () => {};
     store: {}
   });
   closeSession = ledgerSession.close;
+
+  // Scenario 1: Standard single-policy wpkh spend with silent change
+  const wpkhDescriptor = await ledger.scriptExpressions.wpkh({
+    session: ledgerSession,
+    account: 0,
+    change: 0,
+    index: 0
+  });
+  const wpkhChangeDescriptor = await ledger.scriptExpressions.wpkh({
+    session: ledgerSession,
+    account: 0,
+    change: 1,
+    index: 0
+  });
+  const wpkhOutput = new Output({
+    network: NETWORK,
+    descriptor: wpkhDescriptor
+  });
+  const wpkhChangeOutput = new Output({
+    network: NETWORK,
+    descriptor: wpkhChangeDescriptor
+  });
+  const wpkhFunding = await regtestUtils.faucet(
+    wpkhOutput.getAddress(),
+    UTXO_VALUE
+  );
+  const wpkhFundingTxHex = (await regtestUtils.fetch(wpkhFunding.txId)).txHex;
+  const wpkhPsbt = createPsbt(isScure, NETWORK);
+  const finalizeWpkh = wpkhOutput.updatePsbtAsInput({
+    psbt: wpkhPsbt,
+    txHex: wpkhFundingTxHex,
+    vout: wpkhFunding.vout
+  });
+  psbtAddOutput(
+    wpkhPsbt,
+    {
+      address: FINAL_ADDRESS,
+      value: BigInt(UTXO_VALUE - CHANGE_VALUE - FEE)
+    },
+    NETWORK
+  );
+  wpkhChangeOutput.updatePsbtAsOutput({
+    psbt: wpkhPsbt,
+    value: BigInt(CHANGE_VALUE),
+    includeMetadata: true
+  });
+  console.log(
+    `Sign and broadcast standard wpkh spend (Ledger should hide the ${CHANGE_VALUE} sat change output)`
+  );
+  await ledger.signers.sign({ psbt: wpkhPsbt, session: ledgerSession });
+  finalizeWpkh({ psbt: wpkhPsbt });
+  const wpkhResultSpend = await regtestUtils.broadcast(psbtToHex(wpkhPsbt));
+  await regtestUtils.mine(1);
+  await regtestUtils.verify({
+    txId: psbtToTxId(wpkhPsbt),
+    address: FINAL_ADDRESS,
+    vout: 0,
+    value: UTXO_VALUE - CHANGE_VALUE - FEE
+  });
+  await regtestUtils.verify({
+    txId: psbtToTxId(wpkhPsbt),
+    vout: 1,
+    value: CHANGE_VALUE
+  });
+  console.log({
+    wpkhResult: wpkhResultSpend === null ? 'success' : wpkhResultSpend,
+    wpkhTx: psbtToHex(wpkhPsbt)
+  });
 
   //Build the miniscript-based descriptor.
   //POLICY will be: 'and(and(and(pk(@ledger),pk(@soft)),older(5)),sha256(6c60f404f8167a38fc70eaf8aa17ac351023bef86bcb9d1086a19afe95bd5333))'
