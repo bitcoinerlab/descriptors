@@ -129,15 +129,21 @@ shown by the device cannot differ from the descriptor you supplied.
 
 ## Install Device Transports
 
-Install `@ledgerhq/ledger-bitcoin` plus the Ledger transport your app uses:
+Install `@ledgerhq/ledger-bitcoin` plus either Ledger's **Device Management Kit
+(DMK)** (recommended for React Native BLE and Android USB, since Ledger archived
+its classic React Native transports) or a classic `@ledgerhq/hw-transport-*`
+package:
 
-| Ledger driver | Install |
-| --- | --- |
-| `node-hid` | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/hw-transport-node-hid` |
-| `webhid` | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/hw-transport-webhid` |
-| `webusb` | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/hw-transport-webusb` |
-| `react-native-hid` | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/react-native-hid` |
-| `react-native-ble` | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/react-native-hw-transport-ble` |
+| Ledger stack | Platform / mode | Install |
+| --- | --- | --- |
+| DMK + RN BLE (recommended) | iOS and Android BLE | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/device-management-kit @ledgerhq/device-transport-kit-react-native-ble react-native-ble-plx` |
+| DMK + RN HID (recommended) | Android USB | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/device-management-kit @ledgerhq/device-transport-kit-react-native-hid` |
+| DMK + WebHID / WebBLE | Browser | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/device-management-kit @ledgerhq/device-transport-kit-web-hid` |
+| Classic `node-hid` | Node.js USB | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/hw-transport-node-hid` |
+| Classic `webhid` | Browser USB | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/hw-transport-webhid` |
+| Classic `webusb` | Browser USB | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/hw-transport-webusb` |
+| Classic `react-native-hid` (legacy) | Android USB | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/react-native-hid` |
+| Classic `react-native-ble` (legacy) | iOS and Android BLE | `npm install @ledgerhq/ledger-bitcoin @ledgerhq/react-native-hw-transport-ble` |
 
 ```bash
 npm install @ledgerhq/ledger-bitcoin @ledgerhq/hw-transport-node-hid
@@ -253,7 +259,85 @@ import { Buffer } from 'buffer';
 global.Buffer = global.Buffer ?? Buffer;
 ```
 
-### Ledger React Native USB/HID
+### Ledger Device Management Kit (DMK) — Recommended for React Native
+
+Ledger replaced its classic React Native transports with the **Device Management
+Kit (DMK)** (`@ledgerhq/device-management-kit` with
+`@ledgerhq/device-transport-kit-react-native-ble` and/or
+`@ledgerhq/device-transport-kit-react-native-hid`). Classic
+`@ledgerhq/hw-transport-*` packages remain supported, while DMK is the
+recommended stack for new React Native apps.
+
+Create **one** `DeviceManagementKit` singleton for your app and pass it in
+`driver.dmk`:
+
+```ts
+import { DeviceManagementKitBuilder } from '@ledgerhq/device-management-kit';
+import { RNBleTransportFactory } from '@ledgerhq/device-transport-kit-react-native-ble';
+import { RNHidTransportFactory } from '@ledgerhq/device-transport-kit-react-native-hid';
+import * as LedgerBitcoin from '@ledgerhq/ledger-bitcoin';
+import { networks } from '@bitcoinerlab/descriptors';
+import { connect, signers } from '@bitcoinerlab/descriptors/ledger';
+
+// Create once and reuse across the app.
+const dmk = new DeviceManagementKitBuilder()
+  .addTransport(RNBleTransportFactory)
+  .addTransport(RNHidTransportFactory)
+  .build();
+
+// Discover devices (use listenToAvailableDevices; on React Native BLE,
+// startDiscovering() returns an empty stream).
+// Then connect to the user-selected DiscoveredDevice:
+const session = await connect({
+  driver: {
+    dmk,
+    device: selectedDevice, // Optional: omit to connect to the first discovered device
+    bitcoinApi: LedgerBitcoin,
+    listenTimeout: 10000, // Optional when device is omitted
+    app: { name: 'Bitcoin', minVersion: '2.1.0' }
+  },
+  network: networks.bitcoin,
+  store: {}
+});
+
+try {
+  // Use scriptExpressions, registerPolicy, displayAddress, signers.sign, etc.
+  await signers.sign({ psbt, session });
+} finally {
+  await session.close(); // Disconnects the DMK session opened by connect(...)
+}
+```
+
+When `connect(...)` opens the DMK session for you (`driver.device` or
+auto-discovery), it passes
+`sessionRefresherOptions: { isRefresherDisabled: true }` so DMK's background
+polling does not interleave with interactive Bitcoin app commands such as
+`signPsbt(...)`.
+
+If your app already opened a DMK session (for example after running a DMK device
+action), pass `driver.sessionId` instead of `driver.device`:
+
+```ts
+const session = await connect({
+  driver: {
+    dmk,
+    sessionId,
+    bitcoinApi: LedgerBitcoin,
+    // Defaults to false when attaching to a pre-opened sessionId; set true to
+    // have session.close() call dmk.disconnect({ sessionId }).
+    disconnectOnClose: false,
+    app: { name: 'Bitcoin', minVersion: '2.1.0' }
+  },
+  network: networks.bitcoin,
+  store: {}
+});
+```
+
+While attached to a pre-opened `sessionId`, `connect(...)` pauses DMK's
+background session refresher via `dmk.disableDeviceSessionRefresher(...)` (when
+available) and re-enables it in `session.close()`.
+
+### Ledger React Native USB/HID (Classic Transport)
 
 Use `react-native-hid` for Android USB/HID. It is not an iOS transport.
 
@@ -280,7 +364,7 @@ const session = await connect({
 Your app still owns the UI. Show the device list, let the user pick one, handle
 permission denial, and tell the user to open the Bitcoin app on the Ledger.
 
-### Ledger React Native BLE
+### Ledger React Native BLE (Classic Transport)
 
 Use `react-native-ble` for Bluetooth Ledger devices. It works through Ledger's
 React Native BLE transport, which uses `react-native-ble-plx` under the hood.
@@ -744,10 +828,15 @@ signer uses `default`.
 
 Ledger adds these device-specific extensions on top of the common API:
 
-- `driver.transport` accepts an imported Node, browser or React Native transport.
+- `driver.transport` accepts an imported classic Node, browser or React Native
+  `@ledgerhq/hw-transport-*` module.
+- `driver.dmk` accepts an app-owned `@ledgerhq/device-management-kit` instance
+  (with `driver.device`, automatic discovery via `listenToAvailableDevices`, or
+  a pre-opened `driver.sessionId` plus optional `driver.disconnectOnClose` and
+  `driver.transportIdentifier`).
 - `driver.bitcoinApi` accepts the imported `@ledgerhq/ledger-bitcoin` module.
-- `driver.device` selects a discovered device; when omitted, the transport uses
-  its normal first-device `create()` behavior.
+- `driver.device` selects a discovered device; when omitted, classic transports
+  use `create()` and DMK listens via `listenToAvailableDevices(...)`.
 - `driver.app` optionally checks the open app name and minimum version.
 - `assertLedgerApp(...)` to verify the open Ledger app and minimum version when
   you manage the transport yourself.

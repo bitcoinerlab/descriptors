@@ -70,7 +70,15 @@ import type {
 } from './types';
 import { assertLedgerPolicySupported } from './policies';
 
-export type { LedgerManager, LedgerState } from './types';
+export type {
+  LedgerDeviceManagementKit,
+  LedgerDmkApduResponse,
+  LedgerDmkObservable,
+  LedgerDmkSubscription,
+  LedgerManager,
+  LedgerState
+} from './types';
+export type { LedgerDriver } from './connectors';
 
 export {
   assertLedgerApp,

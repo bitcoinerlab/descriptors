@@ -25,6 +25,50 @@ export type LedgerTransport = {
   close(): void | Promise<void>;
 };
 
+export type LedgerDmkSubscription = {
+  unsubscribe(): void;
+};
+
+export type LedgerDmkObservable<T> = {
+  subscribe(observer: {
+    next?: (value: T) => void;
+    error?: (error: unknown) => void;
+    complete?: () => void;
+  }): LedgerDmkSubscription;
+};
+
+export type LedgerDmkApduResponse = {
+  readonly data: Uint8Array;
+  readonly statusCode: Uint8Array;
+};
+
+/**
+ * Minimal structural subset of `@ledgerhq/device-management-kit`'s
+ * `DeviceManagementKit` used by `connect(...)`.
+ */
+export type LedgerDeviceManagementKit<TDevice = unknown> = {
+  sendApdu(args: {
+    sessionId: string;
+    apdu: Uint8Array;
+    abortTimeout?: number;
+  }): Promise<LedgerDmkApduResponse>;
+  connect?(args: {
+    device: TDevice;
+    sessionRefresherOptions?: {
+      isRefresherDisabled?: boolean;
+      pollingInterval?: number;
+    };
+  }): Promise<string>;
+  disconnect?(args: { sessionId: string }): Promise<void>;
+  listenToAvailableDevices?(args: {
+    transport?: string;
+  }): LedgerDmkObservable<readonly TDevice[]>;
+  disableDeviceSessionRefresher?(args: {
+    sessionId: string;
+    blockerId: string;
+  }): () => void;
+};
+
 export type LedgerClient = {
   getAppAndVersion(): Promise<{
     name: string;
