@@ -6,13 +6,15 @@ import { base64 } from '@scure/base';
 import { RawTx, RawWitness } from '@scure/btc-signer/script.js';
 import type {
   TransactionInput as ScureTransactionInput,
-  TransactionInputUpdate as ScureTransactionInputUpdate
+  TransactionInputUpdate as ScureTransactionInputUpdate,
+  TransactionOutputUpdate as ScureTransactionOutputUpdate
 } from '@scure/btc-signer/psbt.js';
 import type {
   BIP32InterfaceLike,
   FinalScriptsFunc,
   PsbtLike,
   PsbtLikeInputUpdate,
+  PsbtLikeOutput,
   PsbtTxInput
 } from '../../bitcoinLib';
 import type { PsbtInput } from '../../bip174';
@@ -128,6 +130,55 @@ function toScureInputUpdate(input: PsbtLikeInputUpdate) {
 
   if (input.finalScriptWitness)
     result.finalScriptWitness = RawWitness.decode(input.finalScriptWitness);
+
+  return result;
+}
+
+function toScureOutputUpdate(
+  output: PsbtLikeOutput
+): ScureTransactionOutputUpdate {
+  const result: ScureTransactionOutputUpdate = {
+    script: output.script,
+    amount: output.value
+  };
+
+  if (output.redeemScript) result.redeemScript = output.redeemScript;
+  if (output.witnessScript) result.witnessScript = output.witnessScript;
+  if (output.tapInternalKey) result.tapInternalKey = output.tapInternalKey;
+
+  if (output.bip32Derivation)
+    result.bip32Derivation = output.bip32Derivation.map(
+      ({ pubkey, masterFingerprint, path }) => [
+        pubkey,
+        {
+          fingerprint: uint32FromBytesBE(masterFingerprint),
+          path: btc.bip32Path(path)
+        }
+      ]
+    );
+
+  if (output.tapTree)
+    result.tapTree = output.tapTree.leaves.map(
+      ({ depth, leafVersion, script }) => ({
+        depth,
+        version: leafVersion,
+        script: Uint8Array.from(script)
+      })
+    );
+
+  if (output.tapBip32Derivation)
+    result.tapBip32Derivation = output.tapBip32Derivation.map(
+      ({ pubkey, masterFingerprint, path, leafHashes }) => [
+        pubkey,
+        {
+          hashes: leafHashes,
+          der: {
+            fingerprint: uint32FromBytesBE(masterFingerprint),
+            path: btc.bip32Path(path)
+          }
+        }
+      ]
+    );
 
   return result;
 }
@@ -253,8 +304,8 @@ class ScurePsbtAdapter implements PsbtLike {
     this.#tx.addInput(scureInput);
   }
 
-  addOutput(output: { script: Uint8Array; value: bigint }) {
-    this.#tx.addOutput({ script: output.script, amount: output.value });
+  addOutput(output: PsbtLikeOutput) {
+    this.#tx.addOutput(toScureOutputUpdate(output));
   }
 
   get inputCount() {

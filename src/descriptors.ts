@@ -28,7 +28,12 @@ import type {
   KeyExpressionParser
 } from './types';
 
-import { finalScriptsFuncFactory, addPsbtInput, toPsbt } from './psbt';
+import {
+  finalScriptsFuncFactory,
+  addPsbtInput,
+  addPsbtOutput,
+  toPsbt
+} from './psbt';
 import { DescriptorChecksum } from './checksum';
 import { type Network, networks } from './networks';
 
@@ -39,7 +44,7 @@ import {
   miniscript2Script,
   satisfyMiniscript
 } from './miniscript';
-import { parseTapTreeExpression } from './tapTree';
+import { collectTapTreeLeaves, parseTapTreeExpression } from './tapTree';
 import type { TapTreeInfoNode, TapTreeNode } from './tapTree';
 import {
   buildTaprootLeafPsbtMetadata,
@@ -2275,25 +2280,93 @@ expansion=${expansion}, isPKH=${isPKH}, isWPKH=${isWPKH}, isSH=${isSH}, isTR=${i
     /**
      * Adds this output as an output of the provided `psbt` with the given
      * value.
+     *
+     * By default, only the output `script` and `value` are added. Set
+     * `includeMetadata` to `true` to also attach BIP 174 / BIP 371 output
+     * metadata known to this `Output`:
+     * - `bip32Derivation`, `redeemScript`, and `witnessScript` for non-Taproot
+     *   descriptors;
+     * - `tapInternalKey`, `tapTree`, and `tapBip32Derivation` for Taproot
+     *   descriptors.
+     *
+     * This metadata allows signers and hardware wallets (such as Ledger and
+     * BitBox) to verify output ownership—for example, to recognize internal
+     * change outputs without prompting for redundant on-device confirmation.
+     *
+     * Only set `includeMetadata: true` for outputs that belong to the same
+     * wallet account/policy being signed (typically change outputs). Avoid
+     * enabling it on outputs sent to a different account or policy on the same
+     * hardware wallet, as devices validate outputs carrying their master
+     * fingerprint against the active signing policy and may reject mismatched
+     * derivations.
+     *
+     * For `addr(...)` descriptors, no descriptor metadata is available, so
+     * `includeMetadata: true` behaves identically to `false`.
+     *
      * @param params - The parameters for the method.
      * @param params.psbt - Either a
      * {@link https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/ts_src/psbt.ts | bitcoinjs-lib `Psbt`}
      * or a {@link https://github.com/paulmillr/scure-btc-signer | `@scure/btc-signer` `Transaction`}.
      * @param params.value - The value for the output in satoshis.
+     * @param params.includeMetadata - Whether to attach BIP 174 / BIP 371
+     * output metadata (`bip32Derivation`, `redeemScript`, `witnessScript`,
+     * `tapInternalKey`, `tapTree`, `tapBip32Derivation`).
+     * @defaultValue false
      */
     updatePsbtAsOutput({
       psbt,
-      value
+      value,
+      includeMetadata = false
     }: {
       psbt: PsbtLike | ScureTransactionLike;
       value: bigint;
+      includeMetadata?: boolean;
     }) {
       if (typeof value !== 'bigint')
         throw new Error(`Error: value must be a bigint`);
       if (value < 0n) throw new Error(`Error: value must be >= 0n`);
       // Normalize to Psbt interface
       psbt = toPsbt(psbt);
-      psbt.addOutput({ script: this.getScriptPubKey(), value });
+      if (!includeMetadata) {
+        psbt.addOutput({ script: this.getScriptPubKey(), value });
+        return;
+      }
+
+      const isTaproot = this.isTaproot() === true;
+      const paymentInternalPubkey = this.getPayment().internalPubkey;
+      const tapInternalKey =
+        isTaproot && paymentInternalPubkey ? paymentInternalPubkey : undefined;
+      let tapTree;
+      let tapBip32Derivation;
+      if (isTaproot && this.#tapTreeInfo) {
+        tapTree = {
+          leaves: collectTapTreeLeaves(this.#tapTreeInfo).map(
+            ({ leaf, depth }) => ({
+              depth,
+              leafVersion: leaf.version,
+              script: leaf.tapScript
+            })
+          )
+        };
+        tapBip32Derivation = buildTaprootBip32Derivations({
+          tapTreeInfo: this.#tapTreeInfo,
+          ...(this.#expansionMap?.['@0'] !== undefined
+            ? { internalKeyInfo: this.#expansionMap['@0'] }
+            : {})
+        });
+      }
+
+      addPsbtOutput({
+        psbt,
+        value,
+        scriptPubKey: this.getScriptPubKey(),
+        keysInfo: this.#expansionMap ? Object.values(this.#expansionMap) : [],
+        ...(tapInternalKey !== undefined ? { tapInternalKey } : {}),
+        ...(tapTree !== undefined ? { tapTree } : {}),
+        ...(tapBip32Derivation !== undefined ? { tapBip32Derivation } : {}),
+        witnessScript: this.getWitnessScript(),
+        redeemScript: this.getRedeemScript()
+      });
     }
 
     #assertPsbtInput({
